@@ -1,4 +1,4 @@
-param([string]$Version = '0.1.1', [switch]$Rebuild)
+param([string]$Version = '0.2.0', [switch]$Rebuild)
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
@@ -27,6 +27,7 @@ try {
     $root = Join-Path $stage $name
     New-Item -ItemType Directory -Path $root -Force | Out-Null
     Get-ChildItem -LiteralPath $portable -Force | Copy-Item -Destination $root -Recurse
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $root
     @"
 AxoVisuals $Version
 
@@ -39,8 +40,9 @@ Third-party license and notice files are in the licenses folder.
 
     Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
     Compress-Archive -Path $root -DestinationPath $zip -CompressionLevel Optimal
-    $entries = [IO.Compression.ZipFile]::OpenRead($zip).Entries.FullName
-    foreach ($file in $required) {
+    $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+    try { $entries = @($archive.Entries.FullName) } finally { $archive.Dispose() }
+    foreach ($file in ($required + 'LICENSE')) {
         if ($entries -notcontains "$name/$file") { throw "Archive validation failed: $file" }
     }
     $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
