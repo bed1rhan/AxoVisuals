@@ -12,6 +12,7 @@ public sealed record FilterEdit(FilterPreset Preset) : ImageEdit;
 public enum MetadataPolicy { Keep, PrivacyClean, RemoveGps, RemoveAll }
 public sealed record ExportOptions(string Format = "PNG", uint Quality = 85, MetadataPolicy Metadata = MetadataPolicy.PrivacyClean, AxoVisuals.Core.Metadata.MetadataFields? Fields = null);
 public sealed record FormatOption(string Name, string Extension, MagickFormat Format, bool HasQuality);
+public sealed record TargetResizeResult(uint Width, uint Height, uint Quality, byte[] Bytes, bool TargetReached);
 public static class ImagePipeline
 {
     public static readonly FormatOption[] Formats = [new("PNG", ".png", MagickFormat.Png, false), new("JPEG", ".jpg", MagickFormat.Jpeg, true), new("WebP", ".webp", MagickFormat.WebP, true), new("AVIF", ".avif", MagickFormat.Avif, true), new("TIFF", ".tiff", MagickFormat.Tiff, false), new("BMP", ".bmp", MagickFormat.Bmp, false)];
@@ -30,18 +31,19 @@ public static class ImagePipeline
             foreach (var edit in edits)
             {
                 token.ThrowIfCancellationRequested();
-                Apply(image, edit);
+                Apply(image, edit, token);
             }
             token.ThrowIfCancellationRequested();
             return image;
         }
         catch { image.Dispose(); throw; }
     }
-    public static void Apply(MagickImage image, ImageEdit edit)
+    public static void Apply(MagickImage image, ImageEdit edit, CancellationToken token = default)
     {
+                token.ThrowIfCancellationRequested();
                 switch(edit)
                 {
-                    case AxoVisuals.Core.AI.BackgroundEdit b: AxoVisuals.Core.AI.BackgroundRemovalService.Apply(image,b); break;
+                    case AxoVisuals.Core.AI.BackgroundEdit b: AxoVisuals.Core.AI.BackgroundRemovalService.Apply(image,b,token); break;
                     case ResizeEdit r:
                         ValidateSize(r.Width, r.Height);
                         image.FilterType = FilterType.Lanczos;
@@ -106,24 +108,82 @@ public static class ImagePipeline
         }
         return image.ToByteArray(format.Format);
     }
-    public static (byte[] Bytes, uint Quality, bool TargetReached) EncodeToTarget(MagickImage image, ExportOptions options, long targetBytes)
+    public static (byte[] Bytes, uint Quality, bool TargetReached) EncodeToTarget(MagickImage image, ExportOptions options, long targetBytes, CancellationToken token = default)
     {
         var format = Formats.FirstOrDefault(f => f.Name == options.Format) ?? throw new NotSupportedException("This encoder is unavailable.");
         if (!format.HasQuality) throw new InvalidOperationException("Target file size is available for JPEG, WebP, and AVIF only.");
         if (targetBytes < 1024) throw new InvalidOperationException("Choose a target size of at least 1 KB.");
         byte[]? best = null; uint bestQuality = 1;
-        var low = 1; var high = 100;
+        var low = 2; var high = 100;
         while (low <= high)
         {
             var quality = (uint)((low + high) / 2);
-            using var candidate = (MagickImage)image.Clone();
-            var bytes = Encode(candidate, options with { Quality = quality });
+            var bytes = Measure(image, options with { Quality = quality }, image.Width, image.Height, token);
             if (bytes.Length <= targetBytes) { best = bytes; bestQuality = quality; low = (int)quality + 1; }
             else high = (int)quality - 1;
         }
         if (best != null) return (best, bestQuality, true);
-        using var minimum = (MagickImage)image.Clone();
-        return (Encode(minimum, options with { Quality = 1 }), 1, false);
+        var minimum = Measure(image, options with { Quality = 1 }, image.Width, image.Height, token);
+        return (minimum, 1, minimum.LongLength <= targetBytes);
+    }
+
+    public static TargetResizeResult ResizeToTarget(MagickImage image, ExportOptions options, long targetBytes, CancellationToken token = default)
+    {
+        if (targetBytes < 1024) throw new InvalidOperationException("Choose a target size of at least 1 KB.");
+        var format = Formats.FirstOrDefault(f => f.Name == options.Format) ?? throw new NotSupportedException("This encoder is unavailable.");
+        // Prefer keeping detail and avoiding heavy quality loss. Reduce resolution at this
+        // quality first, then use any remaining budget to improve quality at that size.
+        var preferred = options with { Quality = format.HasQuality ? Math.Clamp(options.Quality, 80u, 100u) : options.Quality };
+        var largest = Math.Max(image.Width, image.Height);
+        var full = Measure(image, preferred, image.Width, image.Height, token);
+        TargetResizeResult best = new(image.Width, image.Height, preferred.Quality, full, full.LongLength <= targetBytes);
+        if (!best.TargetReached)
+        {
+            var low = 1u;
+            var high = largest - 1;
+            while (low <= high)
+            {
+                var side = (low + high) / 2;
+                var (width, height) = Fit(image.Width, image.Height, side, side);
+                var bytes = Measure(image, preferred, width, height, token);
+                if (bytes.LongLength <= targetBytes)
+                {
+                    best = new(width, height, preferred.Quality, bytes, true);
+                    low = side + 1;
+                }
+                else
+                {
+                    if (!best.TargetReached && bytes.LongLength < best.Bytes.LongLength)
+                        best = new(width, height, preferred.Quality, bytes, false);
+                    high = side - 1;
+                }
+            }
+        }
+        if (!format.HasQuality) return best;
+
+        using var resized = (MagickImage)image.Clone();
+        if (best.TargetReached)
+        {
+            if (best.Width == image.Width && best.Height == image.Height) return best;
+            Apply(resized, new ResizeEdit(best.Width, best.Height), token);
+        }
+        else if (largest > 1)
+            Apply(resized, new ResizeEdit(1, 1), token);
+        var optimized = EncodeToTarget(resized, options, targetBytes, token);
+        return optimized.TargetReached || optimized.Bytes.LongLength < best.Bytes.LongLength
+            ? new(resized.Width, resized.Height, optimized.Quality, optimized.Bytes, optimized.TargetReached)
+            : best;
+    }
+
+    private static byte[] Measure(MagickImage image, ExportOptions options, uint width, uint height, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        using var candidate = (MagickImage)image.Clone();
+        if (width != image.Width || height != image.Height) Apply(candidate, new ResizeEdit(width, height), token);
+        token.ThrowIfCancellationRequested();
+        var bytes = Encode(candidate, options);
+        token.ThrowIfCancellationRequested();
+        return bytes;
     }
     public static async Task ExportAsync(ImageDocument document, IReadOnlyList<ImageEdit> edits, ExportOptions options, string destination, CancellationToken token = default)
     {
