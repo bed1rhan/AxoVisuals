@@ -1,4 +1,4 @@
-# AxoVisuals
+# AxoVisuals v0.2.0
 
 A local Windows image utility built with C#, .NET 10, and WinUI 3. Image processing, metadata handling, and background removal run on the local machine.
 
@@ -7,10 +7,12 @@ Designed & Developed by Axolotl Technology.
 ## Features
 
 - Open, preview, zoom, pan, and inspect images.
-- Resize, crop, rotate, flip, convert, and compress images without overwriting the source.
+- Resize, crop, rotate, flip, convert, and compress images without overwriting the source. Compress can target a file size at the current resolution; Resize can reduce resolution to meet a KB or MB target while preserving aspect ratio.
+- Adjust brightness, contrast, saturation, exposure, temperature, tint, highlights, and shadows with live preview. Apply commits the adjustment as one edit.
+- Choose one of seven filters or select None to remove the active filter. Use Undo/Redo for committed edits and Hold original to compare with the source.
 - Read and edit supported EXIF, IPTC, and XMP fields.
 - Remove GPS data, privacy-sensitive metadata, or all removable metadata.
-- Remove backgrounds locally with the U²-Net ONNX model; export transparency, a solid color, or a replacement image.
+- Remove backgrounds locally with the U²-Net ONNX model; export transparency, a solid color, or a replacement image. Cancel discards the pending result without adding it to edit history.
 - Process batches with isolated per-file failures and progress reporting.
 
 ## Format support
@@ -30,12 +32,11 @@ Codec variants that are unavailable or malformed fail with a local error. Animat
 ## Requirements
 
 - Windows 10 version 1809 or later, x64. Windows 11 is the primary target.
-- PowerShell.
-- .NET SDK 10.0.401. The build scripts use a workspace-local `.tools/dotnet` SDK when present, otherwise the SDK on `PATH`.
+- For source builds: PowerShell and .NET SDK 10.0.401. The build scripts use a workspace-local `.tools/dotnet` SDK when present, otherwise the SDK on `PATH`.
 
 ## Download & Run
 
-Download `AxoVisuals-0.1.1-win-x64.zip` and its `.sha256` checksum file from the [v0.1.1 release](https://github.com/bed1rhan/AxoVisuals/releases/tag/v0.1.1). Verify the checksum, extract the ZIP completely, then run `AxoVisuals.exe`.
+Download `AxoVisuals-0.2.0-win-x64.zip` and its `.sha256` checksum file from the [v0.2.0 release](https://github.com/bed1rhan/AxoVisuals/releases/tag/v0.2.0). Verify the checksum, extract the ZIP completely, then run `AxoVisuals.exe`.
 
 The portable package is self-contained and includes the .NET runtime, Windows App SDK runtime files, native codecs, license notices, and the verified U²-Net model. It does not require an installer, administrator permission, Visual Studio, or a .NET SDK. Keep the `models` and `licenses` folders beside the executable. The app runs offline after extraction.
 

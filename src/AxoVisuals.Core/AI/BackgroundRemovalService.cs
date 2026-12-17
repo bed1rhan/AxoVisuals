@@ -18,13 +18,16 @@ public sealed class BackgroundRemovalService : IDisposable
             if(!File.Exists(modelPath)) throw new InvalidOperationException("The bundled background model is missing. Restore the models folder from the application package.");
             using var file = File.OpenRead(modelPath);
             if(!Convert.ToHexString(SHA256.HashData(file)).Equals(ModelSha256,StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("The background model is damaged. Restore the original model file.");
+            token.ThrowIfCancellationRequested();
             OrtEnv.Instance().DisableTelemetryEvents();
             using var options = new SessionOptions { GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL, IntraOpNumThreads = Math.Clamp(Environment.ProcessorCount/2,1,4), InterOpNumThreads = 1, LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_FATAL };
             session = new InferenceSession(modelPath,options);
         }
+        token.ThrowIfCancellationRequested();
         using var small = (MagickImage)image.Clone();
         small.ColorSpace = ColorSpace.sRGB; small.BackgroundColor = MagickColors.White; small.Alpha(AlphaOption.Remove);
         small.Resize(new MagickGeometry(320,320) { IgnoreAspectRatio = true });
+        token.ThrowIfCancellationRequested();
         var rgb = small.ToByteArray(MagickFormat.Rgb);
         var maximum = Math.Max(1, (int)rgb.Max());
         var tensor = new DenseTensor<float>(new[] {1,3,320,320});
@@ -36,6 +39,7 @@ public sealed class BackgroundRemovalService : IDisposable
         try
         {
             using var results = session.Run([NamedOnnxValue.CreateFromTensor(session.InputMetadata.Keys.First(),tensor)], [session.OutputMetadata.Keys.First()], run);
+            token.ThrowIfCancellationRequested();
             var mask = results.First().AsTensor<float>().ToArray();
             var min = mask.Min(); var max = mask.Max(); var range = Math.Max(1e-8f,max-min);
             var pixels = mask.Select(v=>(byte)Math.Clamp(Math.Round((v-min)/range*255),0,255)).ToArray();
@@ -46,23 +50,27 @@ public sealed class BackgroundRemovalService : IDisposable
         }
         catch(OnnxRuntimeException) when(token.IsCancellationRequested) { throw new OperationCanceledException(token); }
     }
-    public static void Apply(MagickImage image, BackgroundEdit edit)
+    public static void Apply(MagickImage image, BackgroundEdit edit, CancellationToken token = default)
     {
+        token.ThrowIfCancellationRequested();
         using var mask = new MagickImage(edit.Mask);
         mask.Resize(new MagickGeometry(image.Width,image.Height) { IgnoreAspectRatio = true });
         if(edit.Feather > 0) mask.GaussianBlur(0,Math.Clamp(edit.Feather,0,10));
+        token.ThrowIfCancellationRequested();
         using var alpha = (MagickImage)image.Clone();
         alpha.Alpha(AlphaOption.Extract);
         alpha.Alpha(AlphaOption.Off); mask.Alpha(AlphaOption.Off);
         alpha.Composite(mask,CompositeOperator.Multiply);
         alpha.Alpha(AlphaOption.Off);
         image.Alpha(AlphaOption.Set); image.Composite(alpha,CompositeOperator.CopyAlpha);
+        token.ThrowIfCancellationRequested();
         if(edit.Color != null || edit.Replacement != null)
         {
             using var background = edit.Replacement != null ? new MagickImage(edit.Replacement) : new MagickImage(new MagickColor(edit.Color!),image.Width,image.Height);
             background.Resize(new MagickGeometry(image.Width,image.Height) { FillArea = true }); background.Crop(image.Width,image.Height,Gravity.Center); background.ResetPage();
             image.Composite(background,CompositeOperator.DstOver);
         }
+        token.ThrowIfCancellationRequested();
     }
     public void Dispose() { session?.Dispose(); session = null; }
 }

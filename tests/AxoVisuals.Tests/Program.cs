@@ -158,3 +158,4 @@ try { using var image = new MagickImage(); image.Read(System.Text.Encoding.UTF8.
 Console.WriteLine("PASS: non-raster coder blocked by privacy policy");
 
 await RevisionTests.RunAsync(path, root);
+await EditingRegressionTests.RunAsync(root, args.FirstOrDefault());
